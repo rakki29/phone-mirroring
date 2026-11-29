@@ -49,7 +49,7 @@ const REPO_FILES: RepoFile[] = [
     path: '.github/workflows/build.yml',
     name: 'build.yml',
     language: 'GitHub Actions · YAML',
-    summary: 'Compiles ScrcpyController.exe on windows-latest on push to main.',
+    summary: 'Compiles 32-bit (x86) ScrcpyController.exe on windows-latest on push to main.',
     content: workflowRaw,
   },
   {
@@ -639,7 +639,7 @@ export default function App() {
                   <span className="font-mono text-slate-300">
                     pyinstaller --onefile --windowed --name ScrcpyController --collect-all customtkinter main.py
                   </span>{' '}
-                  so theme JSONs and assets bundle cleanly inside{' '}
+                  under 32-bit Python 3.11 (<span className="font-mono text-slate-300">x86</span>) so theme JSONs and assets bundle cleanly inside{' '}
                   <span className="font-mono text-slate-300">dist/ScrcpyController.exe</span>.
                 </p>
               </div>
@@ -650,10 +650,10 @@ export default function App() {
                   Pair with Scrcpy binaries
                 </h2>
                 <p className="text-xs leading-relaxed text-slate-400">
-                  Download the <span className="font-mono text-slate-300">ScrcpyController-Windows</span>{' '}
+                  Download the <span className="font-mono text-slate-300">ScrcpyController-Windows-x86</span>{' '}
                   artifact from the GitHub Actions run and place{' '}
                   <span className="font-mono text-slate-300">ScrcpyController.exe</span> directly
-                  inside your extracted Scrcpy folder beside{' '}
+                  inside your extracted 32-bit or 64-bit Scrcpy folder beside{' '}
                   <span className="font-mono text-slate-300">adb.exe</span> and{' '}
                   <span className="font-mono text-slate-300">scrcpy.exe</span>.
                 </p>

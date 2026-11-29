@@ -14,24 +14,28 @@ jobs:
       - name: Checkout repository
         uses: actions/checkout@v4
 
-      - name: Set up Python 3.11
+      - name: Set up Python 3.11 (x86)
         uses: actions/setup-python@v5
         with:
           python-version: "3.11"
+          architecture: "x86"
           cache: "pip"
+
+      - name: Verify 32-bit Python environment
+        run: python -c "import platform; print('Architecture:', platform.architecture())"
 
       - name: Install Python dependencies
         run: |
           python -m pip install --upgrade pip
           pip install -r requirements.txt
 
-      - name: Build ScrcpyController.exe with PyInstaller
+      - name: Build ScrcpyController.exe (32-bit x86) with PyInstaller
         run: |
           pyinstaller --noconfirm --onefile --windowed --name ScrcpyController --collect-all customtkinter main.py
 
-      - name: Upload Windows executable artifact
+      - name: Upload Windows x86 executable artifact
         uses: actions/upload-artifact@v4
         with:
-          name: ScrcpyController-Windows
+          name: ScrcpyController-Windows-x86
           path: dist/ScrcpyController.exe
           if-no-files-found: error

@@ -23,4 +23,4 @@ A lightweight Windows desktop GUI wrapper for `adb.exe` and `scrcpy.exe`, built 
 
 ## Automated Windows Build (GitHub Actions)
 
-Pushing to `main` triggers `.github/workflows/build.yml` on `windows-latest`, compiling `main.py` into a standalone `ScrcpyController.exe` artifact using PyInstaller (`--onefile --windowed --collect-all customtkinter`).
+Pushing to `main` triggers `.github/workflows/build.yml` on `windows-latest` using 32-bit Python 3.11 (`architecture: 'x86'`), compiling `main.py` into a standalone 32-bit `ScrcpyController.exe` artifact (`ScrcpyController-Windows-x86`) via PyInstaller (`--onefile --windowed --collect-all customtkinter`). This ensures compatibility with both 32-bit and 64-bit Windows PCs.
