@@ -1,0 +1,6 @@
+{
+  "name": "Scrcpy & ADB Control Panel",
+  "description": "Python CustomTkinter Windows desktop controller for scrcpy and adb, with PyInstaller GitHub Actions build workflow and interactive repository exporter.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

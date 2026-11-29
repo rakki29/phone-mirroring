@@ -1,11 +1,26 @@
-<div align="center">
+# Scrcpy & ADB Control Panel
 
-<img width="1200" height="475" alt="GHBanner" src="https://github.com/user-attachments/assets/0aa67016-6eaf-458a-adb2-6e31a0763ed6" />
+A lightweight Windows desktop GUI wrapper for `adb.exe` and `scrcpy.exe`, built with Python and CustomTkinter, with automated Windows `.exe` builds via GitHub Actions.
 
-  <h1>Built with AI Studio</h2>
+## Features
 
-  <p>The fastest path from prompt to production with Gemini.</p>
+- **Device & Network Detection:** Inspects `adb devices -l`, handles multi-device selection, and automatically detects the Android device's local Wi-Fi IP via `adb shell ip route` (with `wlan0` fallback).
+- **Wireless ADB Switcher:** Enables TCP/IP mode (`adb tcpip <port>`) and connects wirelessly (`adb connect <IP>:<port>`).
+- **Instant Tablet Mode:** Reads `wm density` and `wm size`, applies custom DPI (default `280`) and optional custom resolution, and resets back to hardware defaults with one click.
+- **Scrcpy Launcher:** Configures video bitrate (`2M`–`24M`), max FPS (`30`, `60`, `90`, `120`, `Unlimited`), `--turn-screen-off`, `--stay-awake`, and `--no-audio`, running `scrcpy.exe` asynchronously without freezing the GUI.
 
-  <a href="https://aistudio.google.com/apps">Start building</a>
+## Local Usage
 
-</div>
+1. Install Python 3.11+ and dependencies:
+   ```bash
+   pip install -r requirements.txt
+   ```
+2. Place `adb.exe`, `AdbWinApi.dll`, `AdbWinUsbApi.dll`, and `scrcpy.exe` (from the official Scrcpy Windows release) in the same directory as `main.py` or `ScrcpyController.exe`.
+3. Run:
+   ```bash
+   python main.py
+   ```
+
+## Automated Windows Build (GitHub Actions)
+
+Pushing to `main` triggers `.github/workflows/build.yml` on `windows-latest`, compiling `main.py` into a standalone `ScrcpyController.exe` artifact using PyInstaller (`--onefile --windowed --collect-all customtkinter`).
