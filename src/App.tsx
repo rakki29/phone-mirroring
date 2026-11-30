@@ -77,6 +77,8 @@ export default function App() {
   const [simResolution, setSimResolution] = useState('');
   const [simBitrate, setSimBitrate] = useState('8M');
   const [simFps, setSimFps] = useState('60');
+  const [simMaxSize, setSimMaxSize] = useState('Native');
+  const [simStreamProfile, setSimStreamProfile] = useState<'auto' | 'wifi-balanced' | 'wifi-low' | 'usb-high' | 'custom'>('auto');
   const [simScreenOff, setSimScreenOff] = useState(true);
   const [simStayAwake, setSimStayAwake] = useState(true);
   const [simNoAudio, setSimNoAudio] = useState(false);
@@ -101,21 +103,60 @@ export default function App() {
   const activeTarget = simTransport === 'wifi' ? `${simIp || '192.168.1.42'}:${simPort || '5555'}` : simSerial;
 
   const scrcpyCommand = useMemo(() => {
+    let bitrate = simBitrate;
+    let fps = simFps;
+    let maxSize = simMaxSize;
+    let useH264 = false;
+
+    if (simStreamProfile === 'auto') {
+      useH264 = true;
+      if (simTransport === 'wifi') {
+        bitrate = '4M';
+        fps = '60';
+        maxSize = '1600';
+      } else {
+        bitrate = '16M';
+        fps = '60';
+        maxSize = 'Native';
+      }
+    } else if (simStreamProfile === 'wifi-balanced') {
+      bitrate = '4M';
+      fps = '60';
+      maxSize = '1600';
+      useH264 = true;
+    } else if (simStreamProfile === 'wifi-low') {
+      bitrate = '2M';
+      fps = '60';
+      maxSize = '1280';
+      useH264 = true;
+    } else if (simStreamProfile === 'usb-high') {
+      bitrate = '16M';
+      fps = '60';
+      maxSize = 'Native';
+      useH264 = true;
+    }
+
     const parts = [
       'scrcpy.exe',
       '--serial',
       activeTarget,
       '--video-bit-rate',
-      simBitrate,
+      bitrate,
     ];
-    if (simFps !== 'Unlimited') {
-      parts.push('--max-fps', simFps);
+    if (fps !== 'Unlimited') {
+      parts.push('--max-fps', fps);
+    }
+    if (maxSize !== 'Native') {
+      parts.push('--max-size', maxSize);
+    }
+    if (useH264) {
+      parts.push('--video-codec=h264');
     }
     if (simScreenOff) parts.push('--turn-screen-off');
     if (simStayAwake) parts.push('--stay-awake');
     if (simNoAudio) parts.push('--no-audio');
     return parts.join(' ');
-  }, [activeTarget, simBitrate, simFps, simScreenOff, simStayAwake, simNoAudio]);
+  }, [activeTarget, simBitrate, simFps, simMaxSize, simStreamProfile, simTransport, simScreenOff, simStayAwake, simNoAudio]);
 
   const handleCopy = async (id: string, text: string) => {
     try {
@@ -444,6 +485,47 @@ export default function App() {
                   </label>
                 </div>
 
+                <div className="flex flex-wrap items-center gap-2 text-xs">
+                  <span className="text-slate-400 mr-1">Favorites:</span>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setSimDpi('280');
+                      setSimResolution('');
+                      setSimTabletActive(true);
+                      appendSimLog(`adb -s ${activeTarget} shell wm density 280`);
+                    }}
+                    className="px-2.5 py-1 rounded bg-slate-800 hover:bg-slate-700 text-slate-200 transition-colors cursor-pointer"
+                  >
+                    Tablet 280
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setSimDpi('320');
+                      setSimResolution('');
+                      setSimTabletActive(true);
+                      appendSimLog(`adb -s ${activeTarget} shell wm density 320`);
+                    }}
+                    className="px-2.5 py-1 rounded bg-slate-800 hover:bg-slate-700 text-slate-200 transition-colors cursor-pointer"
+                  >
+                    Compact 320
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setSimDpi('280');
+                      setSimResolution('1920x1200');
+                      setSimTabletActive(true);
+                      appendSimLog(`adb -s ${activeTarget} shell wm density 280`);
+                      appendSimLog(`adb -s ${activeTarget} shell wm size 1920x1200`);
+                    }}
+                    className="px-2.5 py-1 rounded bg-slate-800 hover:bg-slate-700 text-slate-200 transition-colors cursor-pointer"
+                  >
+                    Wide 1920x1200
+                  </button>
+                </div>
+
                 <div className="flex items-center gap-3 text-xs">
                   <button
                     type="button"
@@ -456,7 +538,7 @@ export default function App() {
                     }}
                     className="px-4 py-2 rounded-md bg-teal-600 hover:bg-teal-500 text-white font-semibold transition-colors whitespace-nowrap shrink-0 cursor-pointer"
                   >
-                    Tablet Mode
+                    Apply Tablet Mode
                   </button>
                   <button
                     type="button"
@@ -492,10 +574,44 @@ export default function App() {
 
               <div className="flex flex-wrap items-center gap-6 text-xs">
                 <label className="flex items-center gap-2">
+                  <span className="text-slate-400">Profile</span>
+                  <select
+                    value={simStreamProfile}
+                    onChange={(e) => {
+                      const val = e.target.value as typeof simStreamProfile;
+                      setSimStreamProfile(val);
+                      if (val === 'wifi-balanced') {
+                        setSimBitrate('4M');
+                        setSimFps('60');
+                        setSimMaxSize('1600');
+                      } else if (val === 'wifi-low') {
+                        setSimBitrate('2M');
+                        setSimFps('60');
+                        setSimMaxSize('1280');
+                      } else if (val === 'usb-high') {
+                        setSimBitrate('16M');
+                        setSimFps('60');
+                        setSimMaxSize('Native');
+                      }
+                    }}
+                    className="px-2.5 py-1.5 rounded-md bg-[#0B0F17] border border-slate-800 text-slate-200"
+                  >
+                    <option value="auto">Auto (Dynamic USB / Wi-Fi)</option>
+                    <option value="wifi-balanced">Wi-Fi Balanced</option>
+                    <option value="wifi-low">Wi-Fi Low-Lag</option>
+                    <option value="usb-high">USB High Quality</option>
+                    <option value="custom">Custom</option>
+                  </select>
+                </label>
+
+                <label className="flex items-center gap-2">
                   <span className="text-slate-400">Bitrate</span>
                   <select
                     value={simBitrate}
-                    onChange={(e) => setSimBitrate(e.target.value)}
+                    onChange={(e) => {
+                      setSimBitrate(e.target.value);
+                      setSimStreamProfile('custom');
+                    }}
                     className="px-2.5 py-1.5 rounded-md bg-[#0B0F17] border border-slate-800 font-mono text-slate-200"
                   >
                     {['2M', '4M', '8M', '12M', '16M', '24M'].map((rate) => (
@@ -510,12 +626,33 @@ export default function App() {
                   <span className="text-slate-400">Max FPS</span>
                   <select
                     value={simFps}
-                    onChange={(e) => setSimFps(e.target.value)}
+                    onChange={(e) => {
+                      setSimFps(e.target.value);
+                      setSimStreamProfile('custom');
+                    }}
                     className="px-2.5 py-1.5 rounded-md bg-[#0B0F17] border border-slate-800 font-mono text-slate-200"
                   >
                     {['30', '60', '90', '120', 'Unlimited'].map((fps) => (
                       <option key={fps} value={fps}>
                         {fps}
+                      </option>
+                    ))}
+                  </select>
+                </label>
+
+                <label className="flex items-center gap-2">
+                  <span className="text-slate-400">Max Size</span>
+                  <select
+                    value={simMaxSize}
+                    onChange={(e) => {
+                      setSimMaxSize(e.target.value);
+                      setSimStreamProfile('custom');
+                    }}
+                    className="px-2.5 py-1.5 rounded-md bg-[#0B0F17] border border-slate-800 font-mono text-slate-200"
+                  >
+                    {['Native', '1920', '1600', '1280', '1024'].map((sz) => (
+                      <option key={sz} value={sz}>
+                        {sz}
                       </option>
                     ))}
                   </select>

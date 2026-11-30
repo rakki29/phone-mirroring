@@ -1,10 +1,13 @@
 """
 Scrcpy & ADB Controller - Lightweight Windows Desktop Control Panel
 Wrapper for adb.exe and scrcpy.exe built with CustomTkinter.
+Includes local JSON persistence, Display Favorites (DPI & Resolution presets),
+and Wi-Fi-optimized Scrcpy streaming profiles.
 """
 
 from __future__ import annotations
 
+import json
 import os
 import re
 import shutil
@@ -13,7 +16,7 @@ import sys
 import threading
 import time
 from dataclasses import dataclass
-from typing import Callable, Optional
+from typing import Any, Callable, Optional
 
 import customtkinter as ctk
 
@@ -22,6 +25,35 @@ APP_TITLE = "Scrcpy & ADB Controller"
 DEFAULT_TCP_PORT = "5555"
 DEFAULT_TABLET_DPI = "280"
 SUBPROCESS_TIMEOUT_SEC = 10
+CONFIG_FILENAME = "config.json"
+
+DEFAULT_FAVORITES: list[dict[str, str]] = [
+    {"name": "Default (Reset)", "dpi": "reset", "size": "reset"},
+    {"name": "Tablet 280 DPI", "dpi": "280", "size": ""},
+    {"name": "Compact 320 DPI", "dpi": "320", "size": ""},
+    {"name": "Wide Tablet (280 · 1920x1200)", "dpi": "280", "size": "1920x1200"},
+]
+
+STREAM_PROFILES: dict[str, dict[str, str]] = {
+    "Wi-Fi Balanced": {
+        "bitrate": "4M",
+        "fps": "60",
+        "max_size": "1600",
+        "codec": "h264",
+    },
+    "Wi-Fi Low-Lag": {
+        "bitrate": "2M",
+        "fps": "60",
+        "max_size": "1280",
+        "codec": "h264",
+    },
+    "USB High Quality": {
+        "bitrate": "16M",
+        "fps": "60",
+        "max_size": "Native",
+        "codec": "h264",
+    },
+}
 
 
 def get_app_dir() -> str:
@@ -62,12 +94,16 @@ class ScrcpyControllerApp(ctk.CTk):
         ctk.set_default_color_theme("blue")
 
         self.title(APP_TITLE)
-        self.geometry("820x740")
-        self.minsize(760, 680)
+        self.geometry("880x810")
+        self.minsize(820, 740)
 
         self.app_dir = get_app_dir()
+        self.config_path = os.path.join(self.app_dir, CONFIG_FILENAME)
         self.adb_path: Optional[str] = None
         self.scrcpy_path: Optional[str] = None
+
+        self.favorites: list[dict[str, str]] = [dict(item) for item in DEFAULT_FAVORITES]
+        self._suppress_profile_sync = False
 
         self.devices: list[AdbDevice] = []
         self.selected_serial = ctk.StringVar(value="")
@@ -80,21 +116,113 @@ class ScrcpyControllerApp(ctk.CTk):
         self.override_density_var = ctk.StringVar(value="--")
         self.physical_size_var = ctk.StringVar(value="--")
         self.override_size_var = ctk.StringVar(value="--")
+
+        self.selected_favorite_var = ctk.StringVar(value=DEFAULT_FAVORITES[1]["name"])
         self.custom_dpi_var = ctk.StringVar(value=DEFAULT_TABLET_DPI)
         self.custom_size_var = ctk.StringVar(value="")
 
+        self.stream_profile_var = ctk.StringVar(value="Auto (Dynamic USB / Wi-Fi)")
         self.bitrate_var = ctk.StringVar(value="8M")
         self.fps_var = ctk.StringVar(value="60")
+        self.max_size_var = ctk.StringVar(value="Native")
         self.turn_screen_off_var = ctk.BooleanVar(value=True)
         self.stay_awake_var = ctk.BooleanVar(value=True)
         self.no_audio_var = ctk.BooleanVar(value=False)
 
         self.scrcpy_process: Optional[subprocess.Popen[str]] = None
-        self._busy = False
 
+        self._load_config()
         self._build_ui()
+        self._refresh_favorites_menu()
         self._resolve_binaries()
+
+        self.protocol("WM_DELETE_WINDOW", self._on_close)
         self.after(150, self.refresh_all)
+
+    # ------------------------------------------------------------------
+    # Local JSON Configuration Persistence
+    # ------------------------------------------------------------------
+    def _load_config(self) -> None:
+        if not os.path.isfile(self.config_path):
+            return
+
+        try:
+            with open(self.config_path, "r", encoding="utf-8") as fh:
+                data: dict[str, Any] = json.load(fh)
+        except (OSError, json.JSONDecodeError):
+            return
+
+        saved_favs = data.get("favorites")
+        if isinstance(saved_favs, list):
+            cleaned: list[dict[str, str]] = []
+            for item in saved_favs:
+                if (
+                    isinstance(item, dict)
+                    and isinstance(item.get("name"), str)
+                    and item["name"].strip()
+                ):
+                    cleaned.append(
+                        {
+                            "name": item["name"].strip(),
+                            "dpi": str(item.get("dpi", "")).strip(),
+                            "size": str(item.get("size", "")).strip(),
+                        }
+                    )
+            if cleaned:
+                self.favorites = cleaned
+
+        if isinstance(data.get("wireless_ip"), str):
+            self.wireless_ip_var.set(data["wireless_ip"])
+        if isinstance(data.get("wireless_port"), str) and data["wireless_port"].strip():
+            self.wireless_port_var.set(data["wireless_port"].strip())
+        if isinstance(data.get("last_dpi"), str) and data["last_dpi"].strip():
+            self.custom_dpi_var.set(data["last_dpi"].strip())
+        if isinstance(data.get("last_size"), str):
+            self.custom_size_var.set(data["last_size"].strip())
+        if isinstance(data.get("selected_favorite"), str):
+            self.selected_favorite_var.set(data["selected_favorite"])
+
+        if isinstance(data.get("stream_profile"), str):
+            self.stream_profile_var.set(data["stream_profile"])
+        if isinstance(data.get("bitrate"), str):
+            self.bitrate_var.set(data["bitrate"])
+        if isinstance(data.get("fps"), str):
+            self.fps_var.set(data["fps"])
+        if isinstance(data.get("max_size"), str):
+            self.max_size_var.set(data["max_size"])
+        if isinstance(data.get("turn_screen_off"), bool):
+            self.turn_screen_off_var.set(data["turn_screen_off"])
+        if isinstance(data.get("stay_awake"), bool):
+            self.stay_awake_var.set(data["stay_awake"])
+        if isinstance(data.get("no_audio"), bool):
+            self.no_audio_var.set(data["no_audio"])
+
+    def _save_config(self) -> None:
+        payload = {
+            "favorites": self.favorites,
+            "selected_favorite": self.selected_favorite_var.get(),
+            "last_dpi": self.custom_dpi_var.get().strip(),
+            "last_size": self.custom_size_var.get().strip(),
+            "wireless_ip": self.wireless_ip_var.get().strip(),
+            "wireless_port": self.wireless_port_var.get().strip() or DEFAULT_TCP_PORT,
+            "stream_profile": self.stream_profile_var.get(),
+            "bitrate": self.bitrate_var.get(),
+            "fps": self.fps_var.get(),
+            "max_size": self.max_size_var.get(),
+            "turn_screen_off": self.turn_screen_off_var.get(),
+            "stay_awake": self.stay_awake_var.get(),
+            "no_audio": self.no_audio_var.get(),
+        }
+        try:
+            with open(self.config_path, "w", encoding="utf-8") as fh:
+                json.dump(payload, fh, indent=2)
+        except OSError as exc:
+            self.log(f"[WARN] Could not save config.json: {exc}")
+
+    def _on_close(self) -> None:
+        self._save_config()
+        self.stop_mirroring()
+        self.destroy()
 
     # ------------------------------------------------------------------
     # Binary Discovery & Subprocess Helpers
@@ -205,7 +333,7 @@ class ScrcpyControllerApp(ctk.CTk):
             height=38,
             padx=14,
             font=ctk.CTkFont(size=12, weight="bold"),
-            wraplength=760,
+            wraplength=820,
         )
         self.binary_banner.grid(row=0, column=0, padx=16, pady=(12, 0), sticky="ew")
         self.binary_banner.grid_remove()
@@ -305,7 +433,7 @@ class ScrcpyControllerApp(ctk.CTk):
 
         wireless_btn_row = ctk.CTkFrame(device_card, fg_color="transparent")
         wireless_btn_row.grid(
-            row=4, column=0, columnspan=2, padx=14, pady=(10, 14), sticky="ew"
+            row=4, column=0, columnspan=2, padx=14, pady=(16, 14), sticky="ew"
         )
         wireless_btn_row.grid_columnconfigure(0, weight=1)
         wireless_btn_row.grid_columnconfigure(1, weight=1)
@@ -330,22 +458,22 @@ class ScrcpyControllerApp(ctk.CTk):
         )
         self.disconnect_btn.grid(row=0, column=1, padx=(6, 0), sticky="ew")
 
-        # --- Card 2: Instant Tablet Mode (DPI & Resolution) ---
+        # --- Card 2: Instant Tablet Mode & Favorites ---
         display_card = ctk.CTkFrame(main_frame, corner_radius=10)
         display_card.grid(row=0, column=1, padx=(8, 0), pady=4, sticky="nsew")
         display_card.grid_columnconfigure(1, weight=1)
 
         ctk.CTkLabel(
             display_card,
-            text="2. Instant Tablet Mode (Display)",
+            text="2. Instant Tablet Mode & Favorites",
             font=ctk.CTkFont(size=15, weight="bold"),
         ).grid(row=0, column=0, columnspan=2, padx=14, pady=(12, 8), sticky="w")
 
         ctk.CTkLabel(display_card, text="Physical / Override DPI:").grid(
-            row=1, column=0, padx=(14, 8), pady=4, sticky="w"
+            row=1, column=0, padx=(14, 8), pady=3, sticky="w"
         )
         dpi_readout = ctk.CTkFrame(display_card, fg_color="transparent")
-        dpi_readout.grid(row=1, column=1, padx=(0, 14), pady=4, sticky="w")
+        dpi_readout.grid(row=1, column=1, padx=(0, 14), pady=3, sticky="w")
         ctk.CTkLabel(
             dpi_readout,
             textvariable=self.physical_density_var,
@@ -360,10 +488,10 @@ class ScrcpyControllerApp(ctk.CTk):
         ).pack(side="left")
 
         ctk.CTkLabel(display_card, text="Physical / Override Size:").grid(
-            row=2, column=0, padx=(14, 8), pady=4, sticky="w"
+            row=2, column=0, padx=(14, 8), pady=3, sticky="w"
         )
         size_readout = ctk.CTkFrame(display_card, fg_color="transparent")
-        size_readout.grid(row=2, column=1, padx=(0, 14), pady=4, sticky="w")
+        size_readout.grid(row=2, column=1, padx=(0, 14), pady=3, sticky="w")
         ctk.CTkLabel(
             size_readout,
             textvariable=self.physical_size_var,
@@ -377,11 +505,84 @@ class ScrcpyControllerApp(ctk.CTk):
             text_color="#38BDF8",
         ).pack(side="left")
 
+        # Quick-select preset buttons
+        ctk.CTkLabel(display_card, text="Quick Presets:").grid(
+            row=3, column=0, padx=(14, 8), pady=4, sticky="w"
+        )
+        quick_row = ctk.CTkFrame(display_card, fg_color="transparent")
+        quick_row.grid(row=3, column=1, padx=(0, 14), pady=4, sticky="ew")
+        quick_row.grid_columnconfigure((0, 1, 2), weight=1)
+
+        ctk.CTkButton(
+            quick_row,
+            text="Default",
+            height=26,
+            fg_color="#334155",
+            hover_color="#475569",
+            font=ctk.CTkFont(size=11, weight="bold"),
+            command=lambda: self._apply_quick_preset("reset", "reset"),
+        ).grid(row=0, column=0, padx=(0, 4), sticky="ew")
+
+        ctk.CTkButton(
+            quick_row,
+            text="Tablet 280",
+            height=26,
+            fg_color="#1E3A5F",
+            hover_color="#254B7A",
+            font=ctk.CTkFont(size=11, weight="bold"),
+            command=lambda: self._apply_quick_preset("280", ""),
+        ).grid(row=0, column=1, padx=2, sticky="ew")
+
+        ctk.CTkButton(
+            quick_row,
+            text="Compact 320",
+            height=26,
+            fg_color="#1E3A5F",
+            hover_color="#254B7A",
+            font=ctk.CTkFont(size=11, weight="bold"),
+            command=lambda: self._apply_quick_preset("320", ""),
+        ).grid(row=0, column=2, padx=(4, 0), sticky="ew")
+
+        # Saved Favorites dropdown + Save/Delete
+        ctk.CTkLabel(display_card, text="Saved Favorites:").grid(
+            row=4, column=0, padx=(14, 8), pady=4, sticky="w"
+        )
+        fav_row = ctk.CTkFrame(display_card, fg_color="transparent")
+        fav_row.grid(row=4, column=1, padx=(0, 14), pady=4, sticky="ew")
+        fav_row.grid_columnconfigure(0, weight=1)
+
+        self.favorite_menu = ctk.CTkOptionMenu(
+            fav_row,
+            variable=self.selected_favorite_var,
+            values=[f["name"] for f in self.favorites],
+            command=self._on_favorite_selected,
+        )
+        self.favorite_menu.grid(row=0, column=0, padx=(0, 6), sticky="ew")
+
+        ctk.CTkButton(
+            fav_row,
+            text="Save",
+            width=52,
+            height=28,
+            command=self._save_current_as_favorite,
+        ).grid(row=0, column=1, padx=(0, 4))
+
+        ctk.CTkButton(
+            fav_row,
+            text="Del",
+            width=44,
+            height=28,
+            fg_color="#7F1D1D",
+            hover_color="#991B1B",
+            command=self._delete_selected_favorite,
+        ).grid(row=0, column=2)
+
+        # Custom DPI / Size Inputs
         ctk.CTkLabel(display_card, text="Target DPI / Size (opt):").grid(
-            row=3, column=0, padx=(14, 8), pady=5, sticky="w"
+            row=5, column=0, padx=(14, 8), pady=4, sticky="w"
         )
         custom_display_row = ctk.CTkFrame(display_card, fg_color="transparent")
-        custom_display_row.grid(row=3, column=1, padx=(0, 14), pady=5, sticky="ew")
+        custom_display_row.grid(row=5, column=1, padx=(0, 14), pady=4, sticky="ew")
         custom_display_row.grid_columnconfigure(0, weight=1)
         custom_display_row.grid_columnconfigure(1, weight=2)
 
@@ -401,14 +602,14 @@ class ScrcpyControllerApp(ctk.CTk):
 
         display_btn_row = ctk.CTkFrame(display_card, fg_color="transparent")
         display_btn_row.grid(
-            row=4, column=0, columnspan=2, padx=14, pady=(10, 14), sticky="ew"
+            row=6, column=0, columnspan=2, padx=14, pady=(10, 14), sticky="ew"
         )
         display_btn_row.grid_columnconfigure(0, weight=1)
         display_btn_row.grid_columnconfigure(1, weight=1)
 
         self.tablet_btn = ctk.CTkButton(
             display_btn_row,
-            text="Tablet Mode",
+            text="Apply Tablet Mode",
             fg_color="#0F766E",
             hover_color="#115E59",
             command=lambda: self._run_in_thread(
@@ -431,13 +632,35 @@ class ScrcpyControllerApp(ctk.CTk):
         # --- Card 3: Scrcpy Launcher Settings & Execution ---
         scrcpy_card = ctk.CTkFrame(self, corner_radius=10)
         scrcpy_card.grid(row=3, column=0, padx=16, pady=6, sticky="ew")
-        scrcpy_card.grid_columnconfigure(3, weight=1)
+        scrcpy_card.grid_columnconfigure(5, weight=1)
+
+        header_scrcpy = ctk.CTkFrame(scrcpy_card, fg_color="transparent")
+        header_scrcpy.grid(row=0, column=0, columnspan=6, padx=14, pady=(12, 8), sticky="ew")
+        header_scrcpy.grid_columnconfigure(0, weight=1)
 
         ctk.CTkLabel(
-            scrcpy_card,
+            header_scrcpy,
             text="3. Scrcpy Launcher Settings",
             font=ctk.CTkFont(size=15, weight="bold"),
-        ).grid(row=0, column=0, columnspan=4, padx=14, pady=(12, 8), sticky="w")
+        ).grid(row=0, column=0, sticky="w")
+
+        ctk.CTkLabel(header_scrcpy, text="Stream Profile:").grid(
+            row=0, column=1, padx=(12, 8), sticky="e"
+        )
+        self.profile_menu = ctk.CTkOptionMenu(
+            header_scrcpy,
+            variable=self.stream_profile_var,
+            values=[
+                "Auto (Dynamic USB / Wi-Fi)",
+                "Wi-Fi Balanced",
+                "Wi-Fi Low-Lag",
+                "USB High Quality",
+                "Custom",
+            ],
+            width=210,
+            command=self._on_profile_changed,
+        )
+        self.profile_menu.grid(row=0, column=2, sticky="e")
 
         ctk.CTkLabel(scrcpy_card, text="Video Bitrate:").grid(
             row=1, column=0, padx=(14, 8), pady=6, sticky="w"
@@ -446,9 +669,10 @@ class ScrcpyControllerApp(ctk.CTk):
             scrcpy_card,
             variable=self.bitrate_var,
             values=["2M", "4M", "8M", "12M", "16M", "24M"],
-            width=110,
+            width=100,
+            command=lambda _: self._mark_custom_profile(),
         )
-        self.bitrate_menu.grid(row=1, column=1, padx=(0, 20), pady=6, sticky="w")
+        self.bitrate_menu.grid(row=1, column=1, padx=(0, 18), pady=6, sticky="w")
 
         ctk.CTkLabel(scrcpy_card, text="Max FPS:").grid(
             row=1, column=2, padx=(0, 8), pady=6, sticky="w"
@@ -457,17 +681,31 @@ class ScrcpyControllerApp(ctk.CTk):
             scrcpy_card,
             variable=self.fps_var,
             values=["30", "60", "90", "120", "Unlimited"],
-            width=120,
+            width=110,
+            command=lambda _: self._mark_custom_profile(),
         )
-        self.fps_menu.grid(row=1, column=3, padx=(0, 14), pady=6, sticky="w")
+        self.fps_menu.grid(row=1, column=3, padx=(0, 18), pady=6, sticky="w")
+
+        ctk.CTkLabel(scrcpy_card, text="Max Size:").grid(
+            row=1, column=4, padx=(0, 8), pady=6, sticky="w"
+        )
+        self.max_size_menu = ctk.CTkOptionMenu(
+            scrcpy_card,
+            variable=self.max_size_var,
+            values=["Native", "1920", "1600", "1280", "1024"],
+            width=110,
+            command=lambda _: self._mark_custom_profile(),
+        )
+        self.max_size_menu.grid(row=1, column=5, padx=(0, 14), pady=6, sticky="w")
 
         flags_frame = ctk.CTkFrame(scrcpy_card, fg_color="transparent")
-        flags_frame.grid(row=2, column=0, columnspan=4, padx=14, pady=(4, 10), sticky="ew")
+        flags_frame.grid(row=2, column=0, columnspan=6, padx=14, pady=(4, 10), sticky="ew")
 
         self.screen_off_cb = ctk.CTkCheckBox(
             flags_frame,
             text="Turn Screen Off (--turn-screen-off)",
             variable=self.turn_screen_off_var,
+            command=self._save_config,
         )
         self.screen_off_cb.pack(side="left", padx=(0, 18))
 
@@ -475,6 +713,7 @@ class ScrcpyControllerApp(ctk.CTk):
             flags_frame,
             text="Stay Awake (--stay-awake)",
             variable=self.stay_awake_var,
+            command=self._save_config,
         )
         self.stay_awake_cb.pack(side="left", padx=(0, 18))
 
@@ -482,11 +721,12 @@ class ScrcpyControllerApp(ctk.CTk):
             flags_frame,
             text="Disable Audio (--no-audio)",
             variable=self.no_audio_var,
+            command=self._save_config,
         )
         self.no_audio_cb.pack(side="left")
 
         launch_row = ctk.CTkFrame(scrcpy_card, fg_color="transparent")
-        launch_row.grid(row=3, column=0, columnspan=4, padx=14, pady=(4, 14), sticky="ew")
+        launch_row.grid(row=3, column=0, columnspan=6, padx=14, pady=(4, 14), sticky="ew")
         launch_row.grid_columnconfigure(0, weight=3)
         launch_row.grid_columnconfigure(1, weight=1)
 
@@ -543,6 +783,112 @@ class ScrcpyControllerApp(ctk.CTk):
             state="disabled",
         )
         self.log_box.grid(row=1, column=0, padx=14, pady=(0, 12), sticky="nsew")
+
+    # ------------------------------------------------------------------
+    # Favorites & Stream Profile Helpers
+    # ------------------------------------------------------------------
+    def _refresh_favorites_menu(self) -> None:
+        names = [f["name"] for f in self.favorites]
+        if not names:
+            self.favorites = [dict(item) for item in DEFAULT_FAVORITES]
+            names = [f["name"] for f in self.favorites]
+        self.favorite_menu.configure(values=names)
+        if self.selected_favorite_var.get() not in names:
+            self.selected_favorite_var.set(names[0])
+
+    def _on_favorite_selected(self, choice: str) -> None:
+        match = next((f for f in self.favorites if f["name"] == choice), None)
+        if not match:
+            return
+        if match["dpi"] == "reset" and match["size"] == "reset":
+            self._run_in_thread(self._reset_display_worker, self.reset_display_btn)
+        else:
+            self.custom_dpi_var.set(match["dpi"])
+            self.custom_size_var.set(match["size"])
+            self.log(
+                f"[PRESET] Loaded '{choice}' (DPI={match['dpi'] or 'keep'}, "
+                f"Size={match['size'] or 'unchanged'})."
+            )
+        self._save_config()
+
+    def _apply_quick_preset(self, dpi: str, size: str) -> None:
+        if dpi == "reset" and size == "reset":
+            self.selected_favorite_var.set("Default (Reset)")
+            self._save_config()
+            self._run_in_thread(self._reset_display_worker, self.reset_display_btn)
+            return
+
+        self.custom_dpi_var.set(dpi)
+        self.custom_size_var.set(size)
+        self._save_config()
+        self._run_in_thread(self._apply_tablet_mode_worker, self.tablet_btn)
+
+    def _save_current_as_favorite(self) -> None:
+        dpi = self.custom_dpi_var.get().strip()
+        size = self.custom_size_var.get().strip()
+
+        if not dpi.isdigit() or not (100 <= int(dpi) <= 800):
+            self.log(f"[ERROR] Invalid DPI '{dpi}'. Enter 100-800 before saving favorite.")
+            return
+        if size and not re.fullmatch(r"\d{3,4}x\d{3,4}", size):
+            self.log(f"[ERROR] Invalid resolution '{size}'. Use WxH (e.g. 1920x1200).")
+            return
+
+        dialog = ctk.CTkInputDialog(
+            text=f"Name this preset (DPI: {dpi}, Size: {size or 'unchanged'}):",
+            title="Save Display Favorite",
+        )
+        name = dialog.get_input()
+        if not name or not name.strip():
+            return
+        clean_name = name.strip()
+
+        existing = next((f for f in self.favorites if f["name"] == clean_name), None)
+        if existing:
+            existing["dpi"] = dpi
+            existing["size"] = size
+        else:
+            self.favorites.append({"name": clean_name, "dpi": dpi, "size": size})
+
+        self.selected_favorite_var.set(clean_name)
+        self._refresh_favorites_menu()
+        self._save_config()
+        self.log(f"[OK] Saved favorite '{clean_name}' to {CONFIG_FILENAME}.")
+
+    def _delete_selected_favorite(self) -> None:
+        choice = self.selected_favorite_var.get()
+        if choice == "Default (Reset)":
+            self.log("[WARN] 'Default (Reset)' cannot be deleted.")
+            return
+
+        self.favorites = [f for f in self.favorites if f["name"] != choice]
+        self._refresh_favorites_menu()
+        self._save_config()
+        self.log(f"[INFO] Removed favorite '{choice}'.")
+
+    def _on_profile_changed(self, profile: str) -> None:
+        if profile in STREAM_PROFILES:
+            preset = STREAM_PROFILES[profile]
+            self._suppress_profile_sync = True
+            self.bitrate_var.set(preset["bitrate"])
+            self.fps_var.set(preset["fps"])
+            self.max_size_var.set(preset["max_size"])
+            self._suppress_profile_sync = False
+            self.log(
+                f"[PROFILE] '{profile}' -> Bitrate {preset['bitrate']}, "
+                f"{preset['fps']} FPS, Max Size {preset['max_size']}."
+            )
+        elif profile == "Auto (Dynamic USB / Wi-Fi)":
+            self.log(
+                "[PROFILE] Auto mode enabled: uses Wi-Fi Balanced (4M, 60 FPS, 1600px) "
+                "for wireless devices and High Quality over USB."
+            )
+        self._save_config()
+
+    def _mark_custom_profile(self) -> None:
+        if not self._suppress_profile_sync:
+            self.stream_profile_var.set("Custom")
+        self._save_config()
 
     # ------------------------------------------------------------------
     # Logging & Status Helpers (Thread-Safe)
@@ -670,14 +1016,12 @@ class ScrcpyControllerApp(ctk.CTk):
             self.detected_ip.set("Unavailable (Wi-Fi off?)")
 
     def _detect_device_ip(self) -> Optional[str]:
-        # Try `adb shell ip route` first (most reliable across Android versions)
         code, out, _ = self._run_adb(["shell", "ip", "route"], use_selected_serial=True)
         if code == 0 and out:
             match = re.search(r"src\s+(\d{1,3}(?:\.\d{1,3}){3})", out)
             if match:
                 return match.group(1)
 
-        # Fallback: `adb shell ip addr show wlan0`
         code, out, _ = self._run_adb(
             ["shell", "ip", "addr", "show", "wlan0"], use_selected_serial=True
         )
@@ -724,6 +1068,7 @@ class ScrcpyControllerApp(ctk.CTk):
         combined = f"{out} {err}".strip()
         if code == 0 and ("connected" in combined.lower()):
             self.log(f"[OK] {combined}")
+            self.after(0, self._save_config)
             self._refresh_all_worker()
         else:
             self.log(f"[ERROR] Wireless connect failed: {combined or 'Unknown error'}")
@@ -801,6 +1146,7 @@ class ScrcpyControllerApp(ctk.CTk):
             else:
                 self.log(f"[OK] Applied Resolution: {size}")
 
+        self.after(0, self._save_config)
         self._read_display_metrics_worker()
 
     def _reset_display_worker(self) -> None:
@@ -823,7 +1169,7 @@ class ScrcpyControllerApp(ctk.CTk):
         self._read_display_metrics_worker()
 
     # ------------------------------------------------------------------
-    # Scrcpy Execution
+    # Scrcpy Execution (with Wi-Fi Optimization)
     # ------------------------------------------------------------------
     def start_mirroring(self) -> None:
         if not self.scrcpy_path:
@@ -841,11 +1187,40 @@ class ScrcpyControllerApp(ctk.CTk):
             self.log("[ERROR] No online device connected. Connect via USB or Wireless ADB first.")
             return
 
-        cmd = [self.scrcpy_path, "--serial", serial, "--video-bit-rate", self.bitrate_var.get()]
+        is_wireless = ":" in serial
+        profile = self.stream_profile_var.get()
 
+        bitrate = self.bitrate_var.get()
         fps = self.fps_var.get()
+        max_size = self.max_size_var.get()
+        use_h264 = False
+
+        if profile == "Auto (Dynamic USB / Wi-Fi)":
+            resolved_key = "Wi-Fi Balanced" if is_wireless else "USB High Quality"
+            preset = STREAM_PROFILES[resolved_key]
+            bitrate = preset["bitrate"]
+            fps = preset["fps"]
+            max_size = preset["max_size"]
+            use_h264 = True
+            self.log(
+                f"[INFO] Auto profile selected '{resolved_key}' for "
+                f"{'Wi-Fi' if is_wireless else 'USB'} target ({serial})."
+            )
+        elif profile in STREAM_PROFILES:
+            preset = STREAM_PROFILES[profile]
+            bitrate = preset["bitrate"]
+            fps = preset["fps"]
+            max_size = preset["max_size"]
+            use_h264 = True
+
+        cmd = [self.scrcpy_path, "--serial", serial, "--video-bit-rate", bitrate]
+
         if fps != "Unlimited":
             cmd.extend(["--max-fps", fps])
+        if max_size != "Native":
+            cmd.extend(["--max-size", max_size])
+        if use_h264:
+            cmd.extend(["--video-codec=h264"])
 
         if self.turn_screen_off_var.get():
             cmd.append("--turn-screen-off")
@@ -854,6 +1229,7 @@ class ScrcpyControllerApp(ctk.CTk):
         if self.no_audio_var.get():
             cmd.append("--no-audio")
 
+        self._save_config()
         self.log(f"[LAUNCH] {' '.join(cmd)}")
 
         def launch_and_watch() -> None:
